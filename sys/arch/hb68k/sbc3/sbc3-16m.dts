@@ -44,7 +44,7 @@
 
 	memory@0 {
 		device_type = "memory";
-		reg = <0x0 0x800000>,   			/* Bank 0: up to 8MB */
+level		reg = <0x0 0x800000>,   			/* Bank 0: up to 8MB */
 			  <0x10000000 0x0800000>;		/* Bank 1: up to 8MB */
 	};
 

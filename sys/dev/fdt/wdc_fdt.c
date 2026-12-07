@@ -120,6 +120,7 @@ wdc_fdt_attach(device_t parent, device_t self, void *aux)
 			return;
 		}
 	} else {
+		wdr->ctl_ioh = wdr->cmd_baseioh;
 		sc->sc_wdcdev.cap |= WDC_CAPABILITY_NO_AUXCTL;
 	}
 

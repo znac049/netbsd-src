@@ -814,14 +814,11 @@ duart_rxintr(struct duart_softc *sc, struct duart_chan *ch, uint8_t isr)
 			SC_WRITE(sc, CH_REG(chan, DU_CR), CR_RESET_ERR);
 		}
 
-		if (ch->ch_console) {
-			if (sr & SR_RB) {
-				cn_check_magic(ch->ch_cndev, CNC_BREAK,
-				    duart_cnm_state);
-			} else {
-				cn_check_magic(ch->ch_cndev, c,
-				    duart_cnm_state);
-			}
+		/* Debugger break-in sequence: don't pass it on. */
+		if (ch->ch_console &&
+		    cn_check_magic(ch->ch_cndev,
+		    (sr & SR_RB) ? CNC_BREAK : c, &duart_cnm_state)) {
+			continue;
 		}
 
 		/* A break arrives as a NUL with RB set; drop it. */
