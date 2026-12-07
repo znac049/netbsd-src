@@ -1,4 +1,4 @@
-#	$NetBSD: 3RDPARTY,v 1.2269 2026/10/22 17:58:28 christos Exp $
+#	$NetBSD: 3RDPARTY,v 1.2286 2026/12/05 20:49:42 christos Exp $
 #
 # This file contains a list of the software that has been integrated into
 # NetBSD where we are not the primary maintainer.
@@ -436,11 +436,11 @@ Notes:
 
 Package:	expat
 Version:	2.8.5
-Current Vers:	2.9.0
+Current Vers:	2.11.0
 Maintainer:	Expat Project
 Archive Site:	https://github.com/libexpat/libexpat/releases
 Home Page:	http://www.libexpat.org/
-Date:		2026-10-05
+Date:		2026-11-23
 Mailing List:	expat-discuss@libexpat.org
 Responsible:	mrg
 License:	MIT
@@ -465,11 +465,11 @@ use file2netbsd
 
 Package:	flex
 Version:	2.6.4
-Current Vers:	2.6.4
+Current Vers:	2.6.9
 Maintainer:	Will Estes <wlestes@users.sourceforge.net>
 Archive Site:	https://github.com/westes/flex/releases
 Home Page:	https://github.com/westes/flex
-Date:		2026-01-30
+Date:		2026-11-12
 Mailing List:	http://lists.sourceforge.net/mailman/listinfo/flex-announce
 Responsible:
 License:	BSD-like
@@ -869,11 +869,11 @@ under src/usr.sbin). We don't use tcpd; that functionality is built
 into inetd. The provided libwrap2netbsd script handles just libwrap.
 
 Package:	Lua
-Version:	Lua 5.4.6
-Current Vers:	Lua 5.4.8/5.5.1
+Version:	Lua 5.4.9
+Current Vers:	Lua 5.4.9/5.5.1
 Maintainer:	PUC Rio
 Home Page:	https://www.lua.org/
-Date:		2026-09-27
+Date:		2026-11-28
 Mailing List:
 Responsible:	mbalmer, lneto, salazar, alnsn
 License:	MIT
@@ -881,7 +881,7 @@ Location:	external/mit/lua/dist
 Notes:
 The default module paths have been changed to not include the current
 working directory '.' to avoid potential security problems.
-All 11 bugfixes listed on http://www.lua.org/bugs.html#5.4.4 as of 2023-04-18
+All bugfixes listed on http://www.lua.org/bugs.html#5.4.9 as of 2026-11-28
 have been applied.
 
 Package:	Lutok
@@ -1119,11 +1119,11 @@ Patch applied after OpenSSH import.
 
 Package:	OpenSSH
 Version:	10.6
-Current Vers:	10.6 / portable 10.6p1
+Current Vers:	10.6 / portable 10.6p2
 Maintainer:	OpenSSH
 Archive Site:	http://www.openssh.com/ftp.html
 Home Page:	http://www.openssh.com/portable.html
-Date:		2026-10-07
+Date:		2026-11-05
 Mailing List:	openssh-unix-announce@mindrot.org
 Responsible:	thorpej, christos, elric
 License:	BSD. See src/crypto/external/bsd/openssh/dist/LICENSE
@@ -1168,11 +1168,11 @@ markus is very cooperative about it):
 
 Package:	OpenSSL
 Version:	1.0.2o/1.1.1t/3.0.17/3.5.7
-Current Vers:	1.0.2zm (zs)/1.1.1zd (zj)/3.0.22/3.5.9/3.6.5/4.0.3
+Current Vers:	1.0.2zm (zs)/1.1.1zd (zj)/3.0.22/3.5.10/4.0.4/4.1.1
 Maintainer:	The OpenSSL Project
 Archive Site:	https://github.com/openssl/openssl/releases
 Home Page:	http://www.openssl.org/
-Date:		2026-09-30
+Date:		2026-11-24
 Mailing List:	openssl-announce@openssl.org
 Responsible:	christos, mjf, tls, riastradh, spz
 License:	Apache2
@@ -1306,12 +1306,12 @@ Location:	external/ibm-public/postfix/dist
 Notes:
 
 Package:	ppp
-Version:	2.5.2
-Current Vers:	2.5.4
+Version:	2.5.5
+Current Vers:	2.5.5
 Maintainer:	Paul Mackerras <paulus@samba.org>
 Archive Site:
 Home Page:
-Date: 		2026-09-27
+Date: 		2026-11-13
 GIT root:	https://github.com/ppp-project/ppp
 Mailing List:
 Responsible:	christos, cube
@@ -1497,14 +1497,14 @@ Location:	external/bsd/tradcpp
 Notes:
 
 Package:	tz
-Version:	tzcode2026e / tzdata2026egtz
-Current Vers:	tzcode2026e / tzdata2026e
+Version:	tzcode2026e / tzdata2026fgtz
+Current Vers:	tzcode2026f / tzdata2026f
 Maintainer:	Paul Eggert <eggert@cs.ucla.edu>
 Archive Site:	ftp://ftp.iana.org/tz/releases/
 Archive Site:	ftp://munnari.oz.au/pub/oldtz/
 Old Archive Site:	ftp://elsie.nci.nih.gov/pub/
 Home Page:	http://www.iana.org/time-zones
-Date:		2026-10-01
+Date:		2026-10-29
 Mailing List:	tz@iana.org
 Responsible:	kleink, christos, kre
 License:	Public domain
@@ -1534,27 +1534,27 @@ Notes:
 See src/external/bsd/wpa/NetBSD-upgrade for update instructions.
 
 Package:	zlib
-Version:	1.3.2
-Current Vers:	1.3.2
+Version:	1.4.0
+Current Vers:	1.4.0
 Maintainer:	Jean-loup Gailly and Mark Adler <zlib@gzip.org>
 Archive Site:	http://www.zlib.net/
 Home Page:	http://www.zlib.net/
-Date: 		2026-09-27
+Date: 		2026-11-11
 Mailing List:
 Responsible:	gwr, christos
 License:	BSD (3-clause)
 Location:	common/dist/zlib
 Notes:
 Imported to src/common/dist/zlib and shared by the kernel and userland.
-Remember to run cleantags
+Remember to run cleantags, and update /usr/src/lib/libz/zlib.pc
 
 Package:	zstd
 Version:	1.5.7
-Current Vers:	1.5.7
+Current Vers:	1.6.0
 Maintainer:	Meta
 Archive Site:	https://github.com/facebook/zstd
 Home Page:	https://github.com/facebook/zstd
-Date: 		2026-09-27
+Date: 		2026-11-24
 Mailing List:
 Responsible:	christos
 License:	BSD (3-clause)/GPLv2
@@ -1606,12 +1606,12 @@ Location:	external/zlib/pigz/dist
 Notes:
 
 Package:	xz
-Version:	5.8.3
-Current Vers:	5.8.4
+Version:	5.8.5
+Current Vers:	5.8.5
 Maintainer:	Lasse Collin <lasse.collin@tukanni.org>
 Archive Site:	http://tukaani.org/xz/
 Home Page:	http://tukaani.org/xz/
-Date: 		2026-09-27
+Date: 		2026-12-05
 Responsible:	joerg
 License:	public-domain
 Location:	external/public-domain/xz/dist
@@ -2491,3 +2491,23 @@ Vendor tag:	FreeBSD
 Release tag:	CDDL-FreeBSD-rNNNN
 Notes:
 Our upstream is currently FreeBSD, part of dtrace/zfs...
+
+Package:	brotli
+Version:	1.2.1
+Current Vers:	1.2.1
+Maintainer:	Google, Inc.
+Archive Site:	https://github.com/google/brotli
+Home Page:	https://github.com/google/brotli
+Date:		2026-10-28
+Mailing List:
+License:	MIT-like
+Responsible:	mrg
+Location:	xsrc/external/mit/brotli
+Vendor tag:	GOOGLE
+Release tag:	brotli-
+Notes:
+Generic-purpose lossless compression algorithm, used by freetype.
+This is embedded directly into freetype, using identifier renames
+to make sure it can't conflict with other installations.
+When importing, delete the c/enc/, go/, and python/ subdirectories,
+they are not used.

@@ -1,4 +1,4 @@
-/*	$NetBSD: kobo_machdep.c,v 1.9 2023/04/20 08:28:05 skrll Exp $	*/
+/*	$NetBSD: kobo_machdep.c,v 1.11 2026/12/03 12:12:20 hkenken Exp $	*/
 
 /*
  * Copyright (c) 2002, 2003, 2005, 2010  Genetec Corporation.
@@ -102,7 +102,7 @@
  */
 
 #include <sys/cdefs.h>
-__KERNEL_RCSID(0, "$NetBSD: kobo_machdep.c,v 1.9 2023/04/20 08:28:05 skrll Exp $");
+__KERNEL_RCSID(0, "$NetBSD: kobo_machdep.c,v 1.11 2026/12/03 12:12:20 hkenken Exp $");
 
 #include "opt_evbarm_boardtype.h"
 #include "opt_arm_debug.h"
@@ -116,6 +116,8 @@ __KERNEL_RCSID(0, "$NetBSD: kobo_machdep.c,v 1.9 2023/04/20 08:28:05 skrll Exp $
 #include "opt_imxuart.h"
 #include "opt_imx.h"
 #include "opt_machdep.h"
+#include "sdhc.h"
+#include "ntxec.h"
 
 #include <sys/param.h>
 #include <sys/device.h>
@@ -129,8 +131,11 @@ __KERNEL_RCSID(0, "$NetBSD: kobo_machdep.c,v 1.9 2023/04/20 08:28:05 skrll Exp $
 #endif
 
 #include <machine/bootconfig.h>
+#include <machine/autoconf.h>
 
 #include <arm/arm32/machdep.h>
+
+#include <dev/i2c/ntxec.h>
 
 #include <arm/imx/imx51reg.h>
 #include <arm/imx/imx51var.h>
@@ -167,6 +172,8 @@ void	kgdb_port_init(void);
 
 static void init_clocks(void);
 static void setup_ioports(void);
+
+static void kobo_device_register(device_t, void *);
 
 #ifndef CONSPEED
 #define CONSPEED B115200	/* What RedBoot uses */
@@ -490,6 +497,9 @@ initarm(void *arg)
 	boothowto |= BOOTHOWTO;
 #endif
 
+	/* we've a specific device_register routine */
+	evbarm_device_register = kobo_device_register;
+
 	return initarm_common(KERNEL_VM_BASE, KERNEL_VM_SIZE, NULL, 0);
 }
 
@@ -534,6 +544,40 @@ consinit(void)
 	}
 #endif
 }
+
+#if NNTXEC > 0
+static device_t reset_dev;
+static void
+kobo_reset(void)
+{
+	ntxec_reboot(reset_dev);
+}
+
+static void
+kobo_powerdown(void)
+{
+	ntxec_poweroff(reset_dev);
+	delay(5 * 1000 * 1000); /* 5sec wait */
+}
+#endif
+
+static void
+kobo_device_register(device_t self, void *aux)
+{
+#if NSDHC > 0
+	if (device_is_a(self, "sdhc") && device_unit(self) == 0) {
+		device_setprop_bool(self, "non-removable", true);
+	}
+#endif
+#if NNTXEC > 0
+	if (device_is_a(self, "ntxec") && device_unit(self) == 0) {
+		reset_dev = self;
+		cpu_reset_address = kobo_reset;
+		cpu_powerdown_address = kobo_powerdown;
+	}
+#endif
+}
+
 
 #ifdef KGDB
 #ifndef KGDB_DEVNAME

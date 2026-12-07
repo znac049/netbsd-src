@@ -1,16 +1,17 @@
 /* complete.c, Atto Emacs, Hugh Barney, Public Domain, 2016 */
 
+#include <glob.h>
 #include "header.h"
 
 /* basic filename completion, based on code in uemacs/PK */
 int getfilename(const char *prompt, char *buf, int nbuf)
 {
-	static char temp_file[] = TEMPFILE;
+	glob_t gl;
+	char pattern[TEMPBUF];
+	size_t idx = 0;
 	int cpos = 0;	/* current character position in string */
-	int k = 0, c, fd, didtry, iswild = 0;
+	int k = 0, didtry, iswild = 0, have_glob = 0;
 
-	char sys_command[255];
-	FILE *fp = NULL;
 	buf[0] ='\0';
 
 	for (;;) {
@@ -24,11 +25,13 @@ int getfilename(const char *prompt, char *buf, int nbuf)
 			if (cpos > 0 && NULL != strchr(buf, '~')) goto do_tab;
 			/* FALLTHRU */
 		case 0x07: /* ctrl-g, abort */
-			if (fp != NULL) fclose(fp);
+			if (have_glob)
+				globfree(&gl);
 			return (k != 0x07 && cpos > 0);
 
 		case 0x7f: /* del, erase */
 		case 0x08: /* backspace */
+		case KEY_BACKSPACE:
 			if (cpos == 0) continue;
 			buf[--cpos] = '\0';
 			break;
@@ -40,43 +43,39 @@ int getfilename(const char *prompt, char *buf, int nbuf)
 
 do_tab: 
 		case 0x09: /* TAB, complete file name */
-			/* scan backwards for a wild card and set */
-			iswild=0;
-			while (cpos > 0) {
-				cpos--;
-				if (buf[cpos] == '*' || buf[cpos] == '?')
-					iswild = 1;
-			}
-
 			/* first time retrieval */
 			if (! didtry) {
-				if (fp != NULL) fclose(fp);
-				strcpy(temp_file, TEMPFILE);
-				if (-1 == (fd = mkstemp(temp_file)))
-					fatal("%s: Failed to create temp file\n");
-				strcpy(sys_command, "echo ");
-				strcat(sys_command, buf);
-				if (!iswild) strcat(sys_command, "*");
-				strcat(sys_command, " >");
-				strcat(sys_command, temp_file);
-				strcat(sys_command, " 2>&1");
-				(void) system(sys_command); /* stop compiler unused result warning */
-				fp = fdopen(fd, "r");
-				unlink(temp_file);
+				if (have_glob)
+					globfree(&gl);
+				have_glob = 0;
+				idx = 0;
+				iswild = strpbrk(buf, "*?") != NULL;
+				strlcpy(pattern, buf, sizeof(pattern));
+				if (!iswild)
+					strlcat(pattern, "*", sizeof(pattern));
+				if (glob(pattern, GLOB_TILDE, NULL, &gl) == 0)
+					have_glob = 1;
+				else
+					globfree(&gl);
 			}
 
-			/* copy next filename into buf */
-			while ((c = getc(fp)) != EOF && c != '\n' && c != ' ')
-				if (cpos < nbuf - 1 && c != '*')
-					buf[cpos++] = c;
-
-			buf[cpos] = '\0';
-			if (c != ' ') rewind(fp);
+			if (have_glob && gl.gl_pathc > 0) {
+				/* copy next match into buf */
+				if (strlen(gl.gl_pathv[idx]) < (size_t)nbuf)
+					strlcpy(buf, gl.gl_pathv[idx], nbuf);
+				else
+					beep();
+				/* cycling through all matches */
+				idx = (idx + 1) % gl.gl_pathc;
+			}
+			cpos = strlen(buf);
 			didtry = 1;
 			break;
 
 		default:
-			if (cpos < nbuf - 1) {
+			if (k >= 0x0100)
+				beep();
+			else if (cpos < nbuf - 1) {
 				  buf[cpos++] = k;
 				  buf[cpos] = '\0';
 			}

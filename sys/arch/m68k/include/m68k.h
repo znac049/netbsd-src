@@ -1,4 +1,4 @@
-/*	$NetBSD: m68k.h,v 1.38 2026/04/28 03:29:09 thorpej Exp $	*/
+/*	$NetBSD: m68k.h,v 1.40 2026/11/28 01:35:36 thorpej Exp $	*/
 
 /*
  * Copyright (c) 1988 University of Utah.
@@ -149,8 +149,8 @@ void	zeropage(void *addr);
 
 /* switch_subr.s */
 void	lwp_trampoline(void);
-void	m68881_save(struct fpframe *);
-void	m68881_restore(struct fpframe *);
+void	fpu_save(struct fpframe *);
+void	fpu_restore(struct fpframe *);
 void	savectx(struct pcb *);
 
 /* w16copy.s */
@@ -211,6 +211,11 @@ int	dma_cachectl(void *, int);
 int	kvtop(void *);
 void	physaccess(void *, void *, int, int);
 void	physunaccess(void *, int);
+
+/* MP support routines. */
+extern char ipi_intrstub[];
+void	ipi_poll(void);
+void	machine_ipi_doorbell(unsigned int);
 
 #endif /* _KERNEL */
 #endif /* _M68K_M68K_H_ */

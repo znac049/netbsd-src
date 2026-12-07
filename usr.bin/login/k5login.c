@@ -1,4 +1,4 @@
-/*	$NetBSD: k5login.c,v 1.33 2012/04/24 16:52:26 christos Exp $	*/
+/*	$NetBSD: k5login.c,v 1.36 2026/12/01 10:26:06 riastradh Exp $	*/
 
 /*-
  * Copyright (c) 1990 The Regents of the University of California.
@@ -51,7 +51,7 @@
 #if 0
 static char sccsid[] = "@(#)klogin.c	5.11 (Berkeley) 7/12/92";
 #endif
-__RCSID("$NetBSD: k5login.c,v 1.33 2012/04/24 16:52:26 christos Exp $");
+__RCSID("$NetBSD: k5login.c,v 1.36 2026/12/01 10:26:06 riastradh Exp $");
 #endif /* not lint */
 
 #ifdef KERBEROS5
@@ -86,6 +86,7 @@ static krb5_principal me;
 int k5_read_creds(char *);
 int k5_write_creds(void);
 int k5_verify_creds(krb5_context, krb5_ccache);
+int k5init(void);
 int k5login(struct passwd *, char *, char *, char *);
 void k5destroy(void);
 
@@ -110,12 +111,207 @@ k5_log(krb5_context context, krb5_error_code kerror, const char *fmt, ...)
 	free(str);
 }
 
+static void __printflike(3, 4)
+k5_debug(krb5_context context, krb5_error_code kerror, const char *fmt, ...)
+{
+	const char *msg = krb5_get_error_message(context, kerror);
+	char *str;
+	va_list ap;
+
+	va_start(ap, fmt);
+	if (vasprintf(&str, fmt, ap) == -1) {
+		va_end(ap);
+		syslog(LOG_DEBUG, "Cannot allocate memory for error %s: %s",
+		    fmt, msg);
+		return;
+	}
+	va_end(ap);
+
+	syslog(LOG_DEBUG, "%s: %s", str, msg);
+	krb5_free_error_message(kcontext, msg);
+	free(str);
+}
+
+/*
+ * Initialize krb5 login.  Confirm that we have a host/$(hostname)
+ * service key in the system keytab to authenticate the KDC before we
+ * try to use krb5 to verify a password, which can be done securely
+ * only with such a service key.
+ *
+ * Be quiet about this -- no log messages at higher priority than
+ * LOG_DEBUG -- so we don't disturb non-krb5 users.  Return 0 if we are
+ * to use krb5 login, -1 otherwise.
+ */
+int
+k5init(void)
+{
+	krb5_keytab keytab = NULL;
+	char localhost[MAXHOSTNAMELEN];
+	krb5_principal princ = NULL;
+	krb5_kt_cursor cursor;
+	krb5_keytab_entry entry;
+	int iterating = 0, foundcandidate = 0;
+	krb5_error_code kerror;
+	int result = -1;
+
+	/*
+	 * Initialize the processwide krb5 context.  On success, we
+	 * will preserve this for k5login; on failure we will destroy
+	 * it.
+	 */
+	kerror = krb5_init_context(&kcontext);
+	if (kerror) {
+		k5_debug(NULL, kerror, "krb5_init_context");
+		goto out;
+	}
+
+	/*
+	 * Get the default keytab.  We will iterate over it.
+	 */
+	kerror = krb5_kt_default(kcontext, &keytab);
+	if (kerror) {
+		k5_debug(kcontext, kerror, "krb5_kt_default");
+		goto out;
+	}
+
+	/*
+	 * Create a principal host/$(hostname) to look for in any realm
+	 * in the keytab.
+	 *
+	 * Use an empty realm rather than NULL so we don't trigger any
+	 * default realm resolution, which may incur network traffic
+	 * for DNS autoconfiguration -- we're not going to use the
+	 * realm anyway.
+	 */
+	if (gethostname(localhost, sizeof(localhost)) == -1) {
+		syslog(LOG_DEBUG, "gethostname: %m");
+		kerror = ENOENT;
+		goto out;
+	}
+	kerror = krb5_make_principal(kcontext, &princ, /*realm*/"",
+	    "host", localhost, NULL);
+	if (kerror) {
+		k5_debug(kcontext, kerror, "krb5_make_principal");
+		goto out;
+	}
+
+	/*
+	 * Iterate over the keytab until we find host/$(hostname) in
+	 * any realm.  If we can't find one, we have no hope of
+	 * authenticating any user with krb5.
+	 *
+	 * We do this instead of krb5_sname_to_principal and
+	 * krb5_kt_read_service_key because krb5_sname_to_principal
+	 * tries to determine a realm for the hostname first -- which
+	 * may entail network traffic, which we are trying to avoid
+	 * before we have even decided to do krb5-based password
+	 * verification.
+	 *
+	 * https://github.com/heimdal/heimdal/issues/1157
+	 */
+	kerror = krb5_kt_start_seq_get(kcontext, keytab, &cursor);
+	if (kerror) {
+		k5_debug(kcontext, kerror, "krb5_kt_start_seq_get");
+		goto out;
+	}
+	iterating = 1;
+
+	while ((kerror = krb5_kt_next_entry(kcontext, keytab, &entry, &cursor))
+	    == 0) {
+		if (krb5_principal_compare_any_realm(kcontext, entry.principal,
+			princ)) {
+			char *name;
+			if (krb5_unparse_name(kcontext, entry.principal, &name)
+			    == 0) {
+				syslog(LOG_DEBUG, "krb5 service key found: %s",
+				    name);
+				free(name);
+			} else {
+				k5_debug(kcontext, kerror,
+				    "krb5_unparse_name");
+			}
+			foundcandidate = 1;
+			break;
+		}
+	}
+
+	/*
+	 * If we didn't find a candidate service key for
+	 * host/$(hostname), we're done -- we cannot possibly do secure
+	 * krb5 login.  (We could do insecure krb5 login, which is to
+	 * say, using login(1) as a kinit(1) wrapper; if you really
+	 * want that, you can use pam-based login(1) with pam_krb5(8)
+	 * and the `allow_kdc_spoof' option.)
+	 */
+	if (!foundcandidate) {
+		if (kerror) {
+			k5_debug(kcontext, kerror, "krb5_kt_next_entry");
+		} else {
+			syslog(LOG_DEBUG, "no krb5 service key for host/%s",
+			    localhost);
+			kerror = ENOENT;
+		}
+		goto out;
+	}
+
+	/*
+	 * Stop iteration; if anything went wrong with iteration, fail.
+	 */
+	iterating = 0;
+	kerror = krb5_kt_end_seq_get(kcontext, keytab, &cursor);
+	if (kerror) {
+		k5_debug(kcontext, kerror, "krb5_kt_end_seq_get");
+		goto out;
+	}
+
+	/*
+	 * At this point, we could also try krb5_sname_to_principal and
+	 * krb5_kt_read_service_key to determine the realm for this
+	 * hostname and verify we have a service key for
+	 * host/$(hostname)@${REALM} -- not just host/$(hostname) in
+	 * some other realm.
+	 *
+	 * But krb5_sname_to_principal can already trigger network
+	 * traffic just to determine the realm for this hostname, and
+	 * that's all we're trying to avoid before we commit to krb5
+	 * authentication instead of (e.g.) s/key or local password
+	 * authentication.
+	 */
+
+	/*
+	 * Success!
+	 *
+	 * Note: We don't need to keep the keytab entry around; it will
+	 * be loaded again later.  This isn't a TOCTOU security issue
+	 * because we're only testing whether we have a key to avoid
+	 * wasting time waiting for any network traffic -- the current
+	 * service key will still be used to verify tickets later for
+	 * security.
+	 */
+	result = 0;
+
+out:	if (iterating)
+		krb5_kt_end_seq_get(kcontext, keytab, &cursor);
+	if (keytab)
+		krb5_kt_close(kcontext, keytab);
+	if (princ)
+		krb5_free_principal(kcontext, princ);
+	if (result) {
+		krb5_free_context(kcontext);
+		kcontext = NULL;
+	}
+	return result;
+}
+
 /*
  * Verify the Kerberos ticket-granting ticket just retrieved for the
  * user.  If the Kerberos server doesn't respond, assume the user is
  * trying to fake us out (since we DID just get a TGT from what is
  * supposedly our KDC).  If the host/<host> service is unknown (i.e.,
- * the local keytab doesn't have it), let her in.
+ * the local keytab doesn't have it), fail closed: we can't tell if
+ * this is just an adversary spoofing a KDC on the network.  (You can
+ * use pam_krb5(8) with allow_kdc_spoof if you really want this, or
+ * just build your own login program.)
  *
  * Returns 1 for confirmation, -1 for failure, 0 for uncertainty.
  */
@@ -123,28 +319,21 @@ int
 k5_verify_creds(krb5_context c, krb5_ccache ccache)
 {
 	char phost[MAXHOSTNAMELEN];
-	int retval, have_keys;
-	krb5_principal princ;
-	krb5_keyblock *kb = 0;
+	int retval;
+	krb5_principal princ = NULL;
 	krb5_error_code kerror;
 	krb5_data packet;
 	krb5_auth_context auth_context = NULL;
 	krb5_ticket *ticket = NULL;
 
+	krb5_data_zero(&packet);
+
 	kerror = krb5_sname_to_principal(c, 0, 0, KRB5_NT_SRV_HST, &princ);
 	if (kerror) {
 		krb5_warn(kcontext, kerror, "constructing local service name");
-		return (-1);
+		retval = -1;
+		goto EGRESS;
 	}
-
-	/* Do we have host/<host> keys? */
-	/* (use default keytab, kvno IGNORE_VNO to get the first match,
-	 * and default enctype.) */
-	kerror = krb5_kt_read_service_key(c, NULL, princ, 0, 0, &kb);
-	if (kb)
-		krb5_free_keyblock(c, kb);
-	/* any failure means we don't have keys at all. */
-	have_keys = kerror ? 0 : 1;
 
 	/* XXX there should be a krb5 function like mk_req, but taking a full
 	 * principal, instead of a service/hostname.  (Did I miss one?) */
@@ -159,22 +348,7 @@ k5_verify_creds(krb5_context c, krb5_ccache ccache)
 		krb5_auth_con_free(c, auth_context);
 		auth_context = NULL;
 	}
-	if (kerror == KRB5KDC_ERR_S_PRINCIPAL_UNKNOWN) {
-		/* we have a service key, so something should be
-		 * in the database, therefore this error packet could
-		 * have come from an attacker. */
-		if (have_keys) {
-			retval = -1;
-			goto EGRESS;
-		}
-		/* but if it is unknown and we've got no key, we don't
-		 * have any security anyhow, so it is ok. */
-		else {
-			retval = 0;
-			goto EGRESS;
-		}
-	}
-	else if (kerror) {
+	if (kerror) {
 		krb5_warn(kcontext, kerror,
 			  "Unable to verify Kerberos V5 TGT: %s", phost);
 		k5_log(kcontext, kerror, "Kerberos V5 TGT bad");
@@ -185,25 +359,9 @@ k5_verify_creds(krb5_context c, krb5_ccache ccache)
 	kerror = krb5_rd_req(c, &auth_context, &packet,
 	                     princ, NULL, NULL, &ticket);
 	if (kerror) {
-		if (!have_keys) {
-			/* The krb5 errors aren't specified well, but I think
-			 * these values cover the cases we expect. */
-			switch (kerror) {
-			case ENOENT:	/* no keytab */
-			case KRB5_KT_NOTFOUND:
-				retval = 0;
-				break;
-			default:
-				/* unexpected error: fail */
-				retval = -1;
-				break;
-			}
-		}
-		else {
-			/* we have keys, so if we got any error, we could be
-			 * under attack. */
-			retval = -1;
-		}
+		/* we have keys, so if we got any error, we could be
+		 * under attack. */
+		retval = -1;
 		krb5_warn(kcontext, kerror, "Unable to verify host ticket");
 		k5_log(kcontext, kerror, "can't verify v5 ticket (%s)",
 		    retval ? "keytab found, assuming failure" :
@@ -219,8 +377,11 @@ k5_verify_creds(krb5_context c, krb5_ccache ccache)
 EGRESS:
 	if (auth_context)
 		krb5_auth_con_free(c, auth_context);
-	krb5_free_principal(c, princ);
-	/* possibly ticket and packet need freeing here as well */
+	if (ticket)
+		krb5_free_ticket(c, ticket);
+	krb5_data_free(&packet);
+	if (princ)
+		krb5_free_principal(c, princ);
 	return (retval);
 }
 

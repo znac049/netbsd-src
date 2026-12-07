@@ -19,6 +19,7 @@ buffer_t *bheadp;			/* head of list of buffers */
 window_t *curwp;
 window_t *wheadp;
 
+__dead
 static void
 usage(void)
 {
@@ -46,7 +47,7 @@ int main(int argc, char **argv)
 	}
 
 	setlocale(LC_ALL, "") ; /* required for 3,4 byte UTF8 chars */
-	if (initscr() == NULL) fatal("%s: Failed to initialize the screen.\n");
+	if (initscr() == NULL) fatal("Failed to initialize the screen.");
 	raw();
 	noecho();
 	keypad(stdscr, TRUE);
@@ -69,24 +70,44 @@ int main(int argc, char **argv)
 
 	if (argc) {
 		for (i = 0; i < argc; ++i) {
+			if (strlen(argv[i]) >= sizeof(curbp->b_fname))
+				fatal("File name too long.");
 			curbp = find_buffer(argv[i], TRUE);
+			if (curbp == NULL)
+				fatal("Failed to allocate required memory.");
 			(void) insert_file(argv[i], FALSE);
 			/* Save filename regardless of load() success. */
-			snprintf(curbp->b_fname, NAME_MAX, "%s", argv[i]);
+			strlcpy(curbp->b_fname, argv[i], sizeof(curbp->b_fname));
 		}
 	} else {
-		curbp = find_buffer("*scratch*", TRUE);
-		snprintf(curbp->b_bname, NAME_MAX, "*scratch*");
+		curbp = create_scratch();
+		if (curbp == NULL)
+			fatal("Failed to allocate required memory.");
 	}
 
 	wheadp = curwp = new_window();
 	one_window(curwp);
 	associate_b2w(curbp, curwp);
 
-	if (!growgap(curbp, CHUNK)) fatal("%s: Failed to allocate required memory.\n");
+#ifndef SMALL
+	if (create_menu() == -1) {
+		msg("Warning: couldn't initialize menu.");
+	}
+#endif
+
+	if (!growgap(curbp, CHUNK)) fatal("Failed to allocate required memory.");
 
 	while (!done) {
+#ifndef SMALL
+		if (menu_mode) {
+			ch = getch();
+			handle_menus(ch);
+			continue;
+		}
+#endif
+
 		update_display();
+
 		input = get_key(&command);
 
 		if (command != NULL) {
@@ -110,6 +131,7 @@ int main(int argc, char **argv)
 	return 0;
 }
 
+__dead
 void fatal(const char *msg)
 {
 	if (curscr != NULL) {
@@ -119,7 +141,7 @@ void fatal(const char *msg)
 		endwin();
 		putchar('\n');
 	}
-	fprintf(stderr, msg, PROG_NAME);
+	fprintf(stderr, "%s: %s\n", PROG_NAME, msg);
 	exit(1);
 }
 
@@ -127,7 +149,7 @@ void msg(const char *msg, ...)
 {
 	va_list args;
 	va_start(args, msg);
-	(void)vsprintf(msgline, msg, args);
+	(void)vsnprintf(msgline, sizeof(msgline), msg, args);
 	va_end(args);
 	msgflag = TRUE;
 }

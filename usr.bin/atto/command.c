@@ -1,5 +1,6 @@
 /* command.c, Atto Emacs, Public Domain, Hugh Barney, 2016, Derived from: Anthony's Editor January 93 */
 
+#include <sys/param.h> // for MIN()
 #include "header.h"
 
 void quit(void) { done = 1; }
@@ -57,6 +58,8 @@ void left(void)
 
 void right(void)
 {
+	if (curbp->b_point >= pos(curbp, curbp->b_ebuf))
+		return;
 	int n = utf8_size(*ptr(curbp,curbp->b_point));
 	while ((curbp->b_point < pos(curbp, curbp->b_ebuf)) && n-- > 0)
 		++curbp->b_point;
@@ -91,10 +94,9 @@ void lnend(void)
 
 void wleft(void)
 {
-	char_t *p;
-	while (!isspace(*(p = ptr(curbp, curbp->b_point))) && curbp->b_buf < p)
+	while (curbp->b_point > 0 && !isspace(*ptr(curbp, curbp->b_point)))
 		--curbp->b_point;
-	while (isspace(*(p = ptr(curbp, curbp->b_point))) && curbp->b_buf < p)
+	while (curbp->b_point > 0 && isspace(*ptr(curbp, curbp->b_point)))
 		--curbp->b_point;
 }
 
@@ -117,10 +119,10 @@ void pgup(void)
 
 void wright(void)
 {
-	char_t *p;
-	while (!isspace(*(p = ptr(curbp, curbp->b_point))) && p < curbp->b_ebuf)
+	point_t end_p = pos(curbp, curbp->b_ebuf);
+	while (curbp->b_point < end_p && !isspace(*ptr(curbp, curbp->b_point)))
 		++curbp->b_point;
-	while (isspace(*(p = ptr(curbp, curbp->b_point))) && p < curbp->b_ebuf)
+	while (curbp->b_point < end_p && isspace(*ptr(curbp, curbp->b_point)))
 		++curbp->b_point;
 }
 
@@ -132,7 +134,7 @@ void insert(void)
 	curbp->b_point = movegap(curbp, curbp->b_point);
 
 	/* overwrite if mid line, not EOL or EOF, CR will insert as normal */
-	if ((curbp->b_flags & B_OVERWRITE) && *input != '\r' && *(ptr(curbp, curbp->b_point)) != '\n' && curbp->b_point < pos(curbp,curbp->b_ebuf) ) {
+	if ((curbp->b_flags & B_OVERWRITE) && *input != '\r' && curbp->b_point < pos(curbp,curbp->b_ebuf) && *(ptr(curbp, curbp->b_point)) != '\n') {
 		*(ptr(curbp, curbp->b_point)) = *input;
 		if (curbp->b_point < pos(curbp, curbp->b_ebuf))
 			++curbp->b_point;
@@ -159,7 +161,8 @@ void delete(void)
 {
 	curbp->b_point = movegap(curbp, curbp->b_point);
 	if (curbp->b_egap < curbp->b_ebuf) {
-		curbp->b_egap += utf8_size(*curbp->b_egap);
+		curbp->b_egap += MIN(utf8_size(*curbp->b_egap),
+		    curbp->b_ebuf - curbp->b_egap);
 		curbp->b_point = pos(curbp, curbp->b_egap);
 		curbp->b_flags |= B_MODIFIED;
 	}
@@ -192,7 +195,7 @@ void gotoline(void)
 
 void insertfile(void)
 {
-	if (getfilename("Insert file: ", temp, NAME_MAX))
+	if (getfilename("Insert file: ", temp, sizeof(temp)))
 		(void)insert_file(temp, TRUE);
 }
 
@@ -201,21 +204,24 @@ void readfile(void)
 	buffer_t *bp;
 	
 	temp[0] = '\0';
-	int result = getfilename("Find file: ", (char*)temp, NAME_MAX);
-	/* int result = getinput("Find file: ", (char*)temp, NAME_MAX, F_CLEAR); */
+	int result = getfilename("Find file: ", (char*)temp, sizeof(temp));
 
 	if (result) {
 		bp = find_buffer(temp, TRUE);
+		if (bp == NULL) {
+			msg("Failed to allocate buffer.");
+			return;
+		}
 		disassociate_b(curwp); /* we are leaving the old buffer for a new one */
 		curbp = bp;
 		associate_b2w(curbp, curwp);
 
 		/* load the file if not already loaded */
-		if (bp != NULL && bp->b_fname[0] == '\0') {
+		if (bp->b_fname[0] == '\0') {
 			if (!load_file(temp)) {
 				msg("New file %s", temp);
 			}
-			strlcpy(curbp->b_fname, temp, NAME_MAX);
+			strlcpy(curbp->b_fname, temp, sizeof(curbp->b_fname));
 		}
 	}
 }
@@ -233,16 +239,15 @@ void savebuffer(void)
 
 void writefile(void)
 {
-	strlcpy(temp, curbp->b_fname, NAME_MAX);
-	if (getinput("Write file: ", temp, NAME_MAX, F_NONE))
+	strlcpy(temp, curbp->b_fname, sizeof(temp));
+	if (getinput("Write file: ", temp, sizeof(temp), F_NONE))
 		if (save(temp) == TRUE)
-			strlcpy(curbp->b_fname, temp, NAME_MAX);
+			strlcpy(curbp->b_fname, temp, sizeof(curbp->b_fname));
 }
 
 void killbuffer(void)
 {
 	buffer_t *kill_bp = curbp;
-	buffer_t *bp;
 	int bcount = count_buffers();
 
 	/* do nothing if only buffer left is the scratch buffer */
@@ -258,8 +263,10 @@ void killbuffer(void)
 
 	if (bcount == 1) {
 		/* create a scratch buffer */
-		bp = find_buffer("*scratch*", TRUE);
-		strcpy(bp->b_bname, "*scratch*");
+		if (create_scratch() == NULL) {
+			msg("Failed to allocate buffer.");
+			return;
+		}
 	}
 
 	next_buffer();
@@ -314,7 +321,8 @@ void copy_cut(int cut)
 		p = ptr(curbp, curbp->b_mark);
 		nscrap = curbp->b_point - curbp->b_mark;
 	}
-	if ((scrap = (char_t*) malloc(nscrap)) == NULL) {
+	if ((scrap = malloc(nscrap)) == NULL) {
+		nscrap = 0;
 		msg("No more memory available.");
 	} else {
 		(void) memcpy(scrap, p, nscrap * sizeof (char_t));
@@ -353,10 +361,10 @@ void showpos(void)
 	get_line_stats(&current, &lastln);
 
 	if (curbp->b_point == end_p) {
-		msg("[EOB] Line = %d/%d  Point = %d/%d", current, lastln,
+		msg("[EOB] Line = %d/%d  Point = %ld/%td", current, lastln,
 			curbp->b_point, ((curbp->b_ebuf - curbp->b_buf) - (curbp->b_egap - curbp->b_gap)));
 	} else {
-		msg("Char = %s 0x%x  Line = %d/%d  Point = %d/%d", unctrl(*(ptr(curbp, curbp->b_point))), *(ptr(curbp, curbp->b_point)), 
+		msg("Char = %s 0x%x  Line = %d/%d  Point = %ld/%td", unctrl(*(ptr(curbp, curbp->b_point))), *(ptr(curbp, curbp->b_point)), 
 			current, lastln,
 			curbp->b_point, ((curbp->b_ebuf - curbp->b_buf) - (curbp->b_egap - curbp->b_gap)));
 	}

@@ -1,4 +1,4 @@
-# LIST OF CHANGES FROM LAST RELEASE:			<$Revision: 1.3306 $>
+# LIST OF CHANGES FROM LAST RELEASE:			<$Revision: 1.3317 $>
 #
 #
 # [Note: This file does not mention every change made to the NetBSD source tree.
@@ -471,3 +471,55 @@ Changes from NetBSD 11.0 to NetBSD 12.0:
 	hppa: Enable FORTIFY_SOURCE in userland. [riastradh 20261019]
 	mozilla-certdata: Update to 20261020. [riastradh 20261020]
 	unbound(8): Import 1.26.2. [christos 20261022]
+	atto(1): Add a new modeless screen-based text editor as an
+		alternative to vi(1) aimed at new users. [nia 20261026]
+	atto(1): Add to the rescue set. [nia 20261027]
+	pchtemp(4): Add support for suspend/resume. [riastradh 20261027]
+	evbarm: Add device tree for Netgate SG-1000 board.
+		[yurix 20261027]
+	wdc(4): When attached at a FDT bus (e.g. on embedded m68k
+		boards), support systems where the aux control block
+		isn't decoded by the ATA device (e.g. dedicated
+		CompactFlash interfaces). [thorpej 20261029]
+	pcfrtc(4): Add support for changing the mode on PCF8583 RTC
+		chips, and additional modes and i2c addresses,
+		from Dave Tyson. [jdc 20261029]
+	pcfrtc(4): Add manual page, from Dave Tyson. [jdc 20261029]
+	tzdata: Updated to 2026f (using 2026fgtz) [kre 20261029]
+	atto(1): Use system's glob(3) implementation instead of
+		rolling own file name completion. [christos 20261030]
+	atto(1): Add support for libmenu, the menu is opened by
+		pressing the escape key twice. [nia 20261030]
+	atto(1): Rename to natto(1) to reflect slightly different
+		direction from the original code base. [nia 20261030]
+	menu(3x): Convert many functions to use "const char *" and
+		"void *" arguments for compatibility with modern C
+		compilers and ncurses. [nia 20261103]
+	lynxfb(4): Add a manual page. [nia 20261106]
+	m68k: Various fixes for profiling support. [thorpej 20261107]
+	drm(4): Various stability fixes for several GPU drivers.
+		[riastradh 20261107]
+	ds2482ow(4): Add support for the DS2483 and DS2484 chip family
+		members. [brad 20261111]
+	zlib: Import 1.4.0 [christos 20261111]
+	pppd(8): Import 2.5.5 [christos 20261113]
+	editline(3): Improve display row buffer allocation efficiency,
+		from Hua Zhong. [christos 20261114]
+	strfmon(3): Overhaul strfmon for compatibility with upcoming
+		POSIX standard. [kre 20261117]
+	ds2413gpio(4): A driver for the DS2413 1-Wire GPIO ports.
+		[brad 20261118]
+	evbarm: Add initial drivers for Allwinner A733 devices.
+		[jmcneill 20261122]
+	armsr(4): Support for newer Areca SATA/SAS RAID controllers.
+		[jnemeth 20261123]
+	dmesg(8): Add -c and -C option to dmesg(8). [msaioth 20261124]
+	lfs: Reduce redundant locking. [perseant 20261126]
+	evbarm: Extended non-FDT i.MX50/51 CCM support, used with
+		QEMU's 'mcimx7d-sabre' machine. [hkenken 20261126]
+	r128fb(4): Support screen blanking. [macallan 20261126]
+	make(1): Document 'meta-mode'. [sjg 20261127]
+	lua(1): Update Lua to version 5.4.9 [alnsn 20261128]
+	news68k: Allow runtime configuration of colour map in fbbm(4)
+		driver. [tsutsui 20261128]
+	xz(1): Import of XZ 5.8.5. [christos 20261205]

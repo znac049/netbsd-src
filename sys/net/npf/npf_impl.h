@@ -458,7 +458,6 @@ void		npf_rprocset_destroy(npf_rprocset_t *);
 npf_rproc_t *	npf_rprocset_lookup(npf_rprocset_t *, const char *);
 void		npf_rprocset_insert(npf_rprocset_t *, npf_rproc_t *);
 int		npf_rprocset_export(const npf_rprocset_t *, nvlist_t *);
-int		is_rproc_route(npf_rproc_t *);
 
 npf_rproc_t *	npf_rproc_create(const nvlist_t *);
 void		npf_rproc_acquire(npf_rproc_t *);
@@ -466,6 +465,7 @@ void		npf_rproc_release(npf_rproc_t *);
 const char *	npf_rproc_getname(const npf_rproc_t *);
 bool		npf_rproc_run(npf_cache_t *, npf_rproc_t *,
 		    const npf_match_info_t *, int *);
+void		npf_config_procs_null(npf_t *);
 
 /* State handling. */
 void		npf_state_sysinit(npf_t *);

@@ -1,4 +1,4 @@
-/* $NetBSD: ep93xx_intr.c,v 1.28 2023/05/02 09:49:33 jmcneill Exp $ */
+/* $NetBSD: ep93xx_intr.c,v 1.30 2026/11/29 08:44:39 skrll Exp $ */
 
 /*
  * Copyright (c) 2002 The NetBSD Foundation, Inc.
@@ -33,7 +33,7 @@
  */
 
 #include <sys/cdefs.h>
-__KERNEL_RCSID(0, "$NetBSD: ep93xx_intr.c,v 1.28 2023/05/02 09:49:33 jmcneill Exp $");
+__KERNEL_RCSID(0, "$NetBSD: ep93xx_intr.c,v 1.30 2026/11/29 08:44:39 skrll Exp $");
 
 /*
  * Interrupt support for the Cirrus Logic EP93XX
@@ -221,9 +221,11 @@ _splraise(int ipl)
 
 	oldirqstate = disable_interrupts(I32_bit);
 	old = curcpl();
-	set_curcpl(ipl);
+	if (ipl > old) {
+		set_curcpl(ipl);
+	}
 	restore_interrupts(oldirqstate);
-	return (old);
+	return old;
 }
 
 int
@@ -232,9 +234,9 @@ _spllower(int ipl)
 	int	old = curcpl();
 
 	if (old <= ipl)
-		return (old);
+		return old;
 	splx(ipl);
-	return (old);
+	return old;
 }
 
 /*
@@ -311,7 +313,7 @@ ep93xx_intr_establish(int irq, int ipl, int (*ih_func)(void *), void *arg)
 	ep93xx_intr_calculate_masks();
 	restore_interrupts(oldirqstate);
 
-	return (ih);
+	return ih;
 }
 
 void

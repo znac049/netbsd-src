@@ -22,6 +22,7 @@ void buffer_init(buffer_t *bp)
 	bp->b_egap = NULL;
 	bp->b_next = NULL;
 	bp->b_fname[0] = '\0';
+	bp->b_bname[0] = '\0';
 }
 
 /* Find a buffer by filename or create if requested */
@@ -39,7 +40,7 @@ buffer_t* find_buffer (const char *fname, int cflag)
 	}
 
 	if (cflag != FALSE) {
-		if ((bp = (buffer_t *) malloc (sizeof (buffer_t))) == NULL)
+		if ((bp = malloc (sizeof (buffer_t))) == NULL)
 			return (0);
 
 		buffer_init(bp);
@@ -69,6 +70,7 @@ buffer_t* find_buffer (const char *fname, int cflag)
 int delete_buffer (buffer_t *bp)
 {
 	buffer_t *sb = NULL;
+	window_t *wp;
 
 	/* we must have switched to a different buffer first */
 	assert(bp != curbp);
@@ -83,6 +85,17 @@ int delete_buffer (buffer_t *bp)
 		assert(sb->b_next == bp || sb->b_next == NULL);
 		sb->b_next = bp->b_next;
 	}
+
+	/* repoint any other window still showing bp at the current buffer */
+	for (wp = wheadp; wp != NULL; wp = wp->w_next) {
+		if (wp->w_bufp != bp)
+			continue;
+		disassociate_b(wp);
+		associate_b2w(curbp, wp);
+		b2w(wp);
+		wp->w_update = TRUE;
+	}
+	assert(bp->b_cnt == 0);
 
 	/* now we can delete */
 	free(bp->b_buf);
@@ -124,4 +137,13 @@ int modified_buffers(void)
 			return TRUE;
 
 	return FALSE;
+}
+
+buffer_t *create_scratch(void)
+{
+	buffer_t *bp = find_buffer("*scratch*", TRUE);
+	if (bp == NULL)
+		return NULL;
+	strlcpy(bp->b_bname, "*scratch*", sizeof(bp->b_bname));
+	return bp;
 }

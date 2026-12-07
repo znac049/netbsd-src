@@ -1,4 +1,4 @@
-/*	$NetBSD: r128fb.c,v 1.47 2026/10/20 11:49:20 macallan Exp $	*/
+/*	$NetBSD: r128fb.c,v 1.51 2026/11/30 10:43:11 macallan Exp $	*/
 
 /*
  * Copyright (c) 2007, 2012 Michael Lorenz
@@ -31,7 +31,7 @@
  */
 
 #include <sys/cdefs.h>
-__KERNEL_RCSID(0, "$NetBSD: r128fb.c,v 1.47 2026/10/20 11:49:20 macallan Exp $");
+__KERNEL_RCSID(0, "$NetBSD: r128fb.c,v 1.51 2026/11/30 10:43:11 macallan Exp $");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -72,9 +72,12 @@ struct r128fb_softc {
 	bus_space_tag_t sc_memt;
 	bus_space_tag_t sc_iot;
 
-	bus_space_handle_t sc_regh;
+	bus_space_handle_t sc_regh, sc_cursorh;
 	bus_addr_t sc_fb, sc_reg;
 	bus_size_t sc_fbsize, sc_regsize;
+	int sc_cursor_offset;
+	uint32_t *sc_cursor;
+	int sc_cursor_x, sc_cursor_y, sc_hot_x, sc_hot_y;
 
 	int sc_width, sc_height, sc_depth, sc_stride;
 	int sc_locked, sc_have_backlight, sc_bl_level, sc_bl_on;
@@ -83,7 +86,7 @@ struct r128fb_softc {
 	const struct wsscreen_descr *sc_screens[1];
 	struct wsscreen_list sc_screenlist;
 	struct vcons_data vd;
-	int sc_mode;
+	int sc_mode, sc_video;
 	u_char sc_cmap_red[256];
 	u_char sc_cmap_green[256];
 	u_char sc_cmap_blue[256];
@@ -113,10 +116,12 @@ static void	r128fb_init(struct r128fb_softc *);
 static void	r128fb_flush_engine(struct r128fb_softc *);
 static void	r128fb_rectfill(struct r128fb_softc *, int, int, int, int,
 			    uint32_t);
+static void	r128fb_rectfill_a(void *, int, int, int, int, long);
 static void	r128fb_bitblt(void *, int, int, int, int, int,
 			    int, int);
 
 static void	r128fb_cursor(void *, int, int, int);
+static int	r128fb_allocattr(void *, int, int, int, long *);
 static void	r128fb_putchar(void *, int, int, u_int, long);
 static void	r128fb_putchar_aa(void *, int, int, u_int, long);
 static void	r128fb_copycols(void *, int, int, int, int);
@@ -130,6 +135,10 @@ static void	r128fb_brightness_down(device_t);
 static void	r128fb_set_backlight(struct r128fb_softc *, int);
 /* turn backlight on and off without messing with the level */
 static void	r128fb_switch_backlight(struct r128fb_softc *, int);
+static void	r128fb_set_video(struct r128fb_softc *, int);
+
+static int 	r128fb_set_cursor(struct r128fb_softc *, struct wsdisplay_cursor *);
+static int 	r128fb_set_curpos(struct r128fb_softc *, struct wsdisplay_curpos *);
 
 struct wsdisplay_accessops r128fb_accessops = {
 	r128fb_ioctl,
@@ -250,8 +259,17 @@ r128fb_attach(device_t parent, device_t self, void *aux)
 		    device_xname(sc->sc_dev));
 	}
 
-	aprint_normal("%s: %d MB aperture at 0x%08x\n", device_xname(self),
+	sc->sc_fbsize = bus_space_read_4(sc->sc_memt, sc->sc_regh,
+	    R128_MEMORY_CONFIG);
+	sc->sc_cursor_offset = sc->sc_fbsize - PAGE_SIZE;
+	aprint_normal("%s: %d MB video memory at 0x%08x\n", device_xname(self),
 	    (int)(sc->sc_fbsize >> 20), (uint32_t)sc->sc_fb);
+
+	if (bus_space_map(sc->sc_memt, sc->sc_fb + sc->sc_cursor_offset,
+	    PAGE_SIZE, BUS_SPACE_MAP_LINEAR, &sc->sc_cursorh)) {
+	    	aprint_error_dev(sc->sc_dev, "failed to map cursor area\n");
+	}
+	sc->sc_cursor = bus_space_vaddr(sc->sc_memt, sc->sc_cursorh);
 
 	sc->sc_defaultscreen_descr = (struct wsscreen_descr){
 		"default",
@@ -262,6 +280,9 @@ r128fb_attach(device_t parent, device_t self, void *aux)
 		      WSSCREEN_RESIZE,
 		NULL
 	};
+
+	sc->sc_video = WSDISPLAYIO_VIDEO_ON;
+
 	sc->sc_screens[0] = &sc->sc_defaultscreen_descr;
 	sc->sc_screenlist = (struct wsscreen_list){1, sc->sc_screens};
 	sc->sc_mode = WSDISPLAYIO_MODE_EMUL;
@@ -279,6 +300,7 @@ r128fb_attach(device_t parent, device_t self, void *aux)
 	ri = &sc->sc_console_screen.scr_ri;
 
 	sc->sc_gc.gc_bitblt = r128fb_bitblt;
+	sc->sc_gc.gc_rectfill = r128fb_rectfill_a;
 	sc->sc_gc.gc_blitcookie = sc;
 	sc->sc_gc.gc_rop = R128_ROP3_S;
 	if (is_console) {
@@ -293,11 +315,11 @@ r128fb_attach(device_t parent, device_t self, void *aux)
 		sc->sc_defaultscreen_descr.nrows = ri->ri_rows;
 		sc->sc_defaultscreen_descr.ncols = ri->ri_cols;
 		glyphcache_init(&sc->sc_gc, sc->sc_height + 5,
-				(0x800000 / sc->sc_stride) - sc->sc_height - 5,
-				sc->sc_width,
-				ri->ri_font->fontwidth,
-				ri->ri_font->fontheight,
-				defattr);
+		    (sc->sc_cursor_offset / sc->sc_stride) - sc->sc_height - 5,
+		     sc->sc_width,
+		     ri->ri_font->fontwidth,
+		     ri->ri_font->fontheight,
+		     defattr);
 		wsdisplay_cnattach(&sc->sc_defaultscreen_descr, ri, 0, 0,
 		    defattr);
 		vcons_replay_msgbuf(&sc->sc_console_screen);
@@ -313,11 +335,11 @@ r128fb_attach(device_t parent, device_t self, void *aux)
 		} else
 			(*ri->ri_ops.allocattr)(ri, 0, 0, 0, &defattr);
 		glyphcache_init(&sc->sc_gc, sc->sc_height + 5,
-				(0x800000 / sc->sc_stride) - sc->sc_height - 5,
-				sc->sc_width,
-				ri->ri_font->fontwidth,
-				ri->ri_font->fontheight,
-				defattr);
+		    (sc->sc_cursor_offset / sc->sc_stride) - sc->sc_height - 5,
+		     sc->sc_width,
+		     ri->ri_font->fontwidth,
+		     ri->ri_font->fontheight,
+		     defattr);
 	}
 
 	j = 0;
@@ -462,11 +484,39 @@ r128fb_ioctl(void *v, void *vs, u_long cmd, void *data, int flag,
 
 	case WSDISPLAYIO_GET_FBINFO:
 	{
-			struct wsdisplayio_fbinfo *fbi = data;
+		struct wsdisplayio_fbinfo *fbi = data;
 
 		return wsdisplayio_get_fbinfo(&ms->scr_ri, fbi);
 	}
+
+	case WSDISPLAYIO_GVIDEO:
+		*(unsigned *)data = sc->sc_video;
+		return 0;
+
+	case WSDISPLAYIO_SVIDEO:
+		r128fb_set_video(sc, *(unsigned int *)data);
+		return 0;
+
+	case WSDISPLAYIO_GCURMAX:
+		((struct wsdisplay_curpos *)data)->x = 64;
+		((struct wsdisplay_curpos *)data)->y = 64;
+		return 0;
+
+	case WSDISPLAYIO_SCURSOR:
+		return r128fb_set_cursor(sc, (struct wsdisplay_cursor *)data);
+
+	case WSDISPLAYIO_GCURSOR:
+		return EPASSTHROUGH;
+
+	case WSDISPLAYIO_GCURPOS:
+		((struct wsdisplay_curpos *)data)->x = sc->sc_cursor_x;
+		((struct wsdisplay_curpos *)data)->y = sc->sc_cursor_y;
+		return 0;
+
+	case WSDISPLAYIO_SCURPOS:
+		return r128fb_set_curpos(sc, (struct wsdisplay_curpos *)data);
 	}
+
 	return EPASSTHROUGH;
 }
 
@@ -518,13 +568,6 @@ r128fb_mmap(void *v, void *vs, off_t offset, int prot)
 	}
 #endif
 
-#ifdef OFB_ALLOW_OTHERS
-	if (offset >= 0x80000000) {
-		pa = bus_space_mmap(sc->sc_memt, offset, 0, prot,
-		    BUS_SPACE_MAP_LINEAR);
-		return pa;
-	}
-#endif
 	return -1;
 }
 
@@ -560,6 +603,7 @@ r128fb_init_screen(void *cookie, struct vcons_screen *scr,
 	ri->ri_ops.copycols = r128fb_copycols;
 	ri->ri_ops.eraserows = r128fb_eraserows;
 	ri->ri_ops.erasecols = r128fb_erasecols;
+	ri->ri_ops.allocattr = r128fb_allocattr;
 	ri->ri_ops.cursor = r128fb_cursor;
 	if (FONT_IS_ALPHA(ri->ri_font)) {
 		ri->ri_ops.putchar = r128fb_putchar_aa;
@@ -659,6 +703,7 @@ static void
 r128fb_init(struct r128fb_softc *sc)
 {
 	uint32_t datatype, d, reg;
+	int i;
 
 	r128fb_flush_engine(sc);
 
@@ -729,9 +774,30 @@ r128fb_init(struct r128fb_softc *sc)
 	DPRINTF("depth: %d\n", reg & R128_CRTC_PIX_WIDTH);
 	reg &= ~R128_CRTC_PIX_WIDTH;
 	reg |= d;
+	reg &= ~R128_CRTC_CUR_MODE_MASK;
+#ifdef R128FB_DEBUG
+	reg |= R128_CRTC_CUR_EN;
+#endif
 	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CRTC_GEN_CNTL, reg);
 	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CRTC_PITCH, sc->sc_width >> 3);
 	r128fb_flush_engine(sc);
+
+	/* setup cursor */
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_OFFSET, sc->sc_cursor_offset);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_CLR0, 0xff0000);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_CLR1, 0xffff00);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_HORZ_VERT_POSN, 0x00100010);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_HORZ_VERT_OFF, 0);
+	for (i = 0; i < 64; i++) {
+		sc->sc_cursor[i] = 0;
+		sc->sc_cursor[i + 64] = 0x55555555;
+		sc->sc_cursor[i + 128] = 0x99999999;
+		sc->sc_cursor[i + 192] = 0xffffffff;
+	}
+	sc->sc_cursor_x = 0;
+	sc->sc_cursor_y = 0;
+	sc->sc_hot_x = 0;
+	sc->sc_hot_y = 0;
 }
 
 static void
@@ -755,6 +821,16 @@ r128fb_rectfill(struct r128fb_softc *sc, int x, int y, int wi, int he,
 	    (x << 16) | y);
 	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_DST_WIDTH_HEIGHT,
 	    (wi << 16) | he);
+}
+
+static void
+r128fb_rectfill_a(void *cookie, int dstx, int dsty,
+    int width, int height, long attr)
+{
+	struct r128fb_softc *sc = cookie;
+
+	r128fb_rectfill(sc, dstx, dsty, width, height,
+	    sc->vd.active->scr_ri.ri_devcmap[(attr >> 24 & 0xf)]);
 }
 
 static void
@@ -802,10 +878,10 @@ r128fb_cursor(void *cookie, int on, int row, int col)
 	struct vcons_screen *scr = ri->ri_hw;
 	struct r128fb_softc *sc = scr->scr_cookie;
 	int x, y, wi, he;
-	
+
 	wi = ri->ri_font->fontwidth;
 	he = ri->ri_font->fontheight;
-	
+
 	if (sc->sc_mode == WSDISPLAYIO_MODE_EMUL) {
 		if (ri->ri_flg & RI_CURSOR) {
 			x = ri->ri_ccol * wi + ri->ri_xorigin;
@@ -827,6 +903,28 @@ r128fb_cursor(void *cookie, int on, int row, int col)
 		scr->scr_ri.ri_flg &= ~RI_CURSOR;
 	}
 
+}
+
+static int
+r128fb_allocattr(void *cookie, int fg0, int bg0, int flg, long *attr)
+{
+	struct rasops_info *ri = cookie;
+	int fg = fg0, bg = bg0;
+
+	if ((flg & WSATTR_BLINK) != 0)
+		return EINVAL;
+
+	if ((flg & WSATTR_REVERSE) != 0) {
+		fg = bg0;
+		bg = fg0;
+	}
+
+	if (FONT_IS_ALPHA(ri->ri_font) && ((flg & WSATTR_HILIT) != 0)) {
+		fg = fg0 < 8 ? fg0 + 8 : fg0;
+	}
+
+	*attr = (bg << 16) | (fg << 24) | flg;
+	return 0;
 }
 
 static void
@@ -856,7 +954,7 @@ r128fb_putchar(void *cookie, int row, int col, u_int c, long attr)
 
 	if (c == 0x20) {
 		r128fb_rectfill(sc, x, y, wi, he, bg);
-		return;
+		goto out;
 	}
 
 	data = WSFONT_GLYPH(c, font);
@@ -903,30 +1001,63 @@ r128fb_putchar(void *cookie, int row, int col, u_int c, long attr)
 	    R128_DST_WIDTH_HEIGHT, (32 << 16) | he);
 
 	r128fb_wait(sc, he);
-	switch (font->stride) {
-		case 1: {
-			uint8_t *data8 = data;
-			uint32_t reg;
-			for (i = 0; i < he; i++) {
-				reg = *data8;
-				bus_space_write_stream_4(sc->sc_memt, 
-				    sc->sc_regh, R128_HOST_DATA0, reg);
-				data8++;
+	if (attr & WSATTR_HILIT) {
+		switch (font->stride) {
+			case 1: {
+				uint8_t *data8 = data;
+				uint32_t reg;
+				for (i = 0; i < he; i++) {
+					reg = *data8;
+					reg |= reg >> 1;
+					bus_space_write_stream_4(sc->sc_memt, 
+					    sc->sc_regh, R128_HOST_DATA0, reg);
+					data8++;
+				}
+				break;
 			}
-			break;
+			case 2: {
+				uint16_t *data16 = data;
+				uint32_t reg;
+				for (i = 0; i < he; i++) {
+					reg = *data16;
+					reg |= reg >> 1;
+					bus_space_write_stream_4(sc->sc_memt, 
+					    sc->sc_regh, R128_HOST_DATA0, reg);
+					data16++;
+				}
+				break;
+			}
 		}
-		case 2: {
-			uint16_t *data16 = data;
-			uint32_t reg;
-			for (i = 0; i < he; i++) {
-				reg = *data16;
-				bus_space_write_stream_4(sc->sc_memt, 
-				    sc->sc_regh, R128_HOST_DATA0, reg);
-				data16++;
+	} else {
+		switch (font->stride) {
+			case 1: {
+				uint8_t *data8 = data;
+				uint32_t reg;
+				for (i = 0; i < he; i++) {
+					reg = *data8;
+					bus_space_write_stream_4(sc->sc_memt, 
+					    sc->sc_regh, R128_HOST_DATA0, reg);
+					data8++;
+				}
+				break;
 			}
-			break;
+			case 2: {
+				uint16_t *data16 = data;
+				uint32_t reg;
+				for (i = 0; i < he; i++) {
+					reg = *data16;
+					bus_space_write_stream_4(sc->sc_memt, 
+					    sc->sc_regh, R128_HOST_DATA0, reg);
+					data16++;
+				}
+				break;
+			}
 		}
 	}
+out:
+	if (attr & WSATTR_UNDERLINE)
+		r128fb_rectfill(sc, x, y + he - 2, wi, 1, fg);
+
 }
 
 static void
@@ -956,7 +1087,7 @@ r128fb_putchar_aa(void *cookie, int row, int col, u_int c, long attr)
 	y = ri->ri_yorigin + row * he;
 	if (c == 0x20) {
 		r128fb_rectfill(sc, x, y, wi, he, bg);
-		return;
+		goto out;
 	}
 
 	rv = glyphcache_try(&sc->sc_gc, c, x, y, attr);
@@ -1045,6 +1176,9 @@ r128fb_putchar_aa(void *cookie, int row, int col, u_int c, long attr)
 	if (rv == GC_ADD) {
 		glyphcache_add(&sc->sc_gc, c, x, y);
 	}
+out:
+	if (attr & WSATTR_UNDERLINE)
+		glyphcache_underline(&sc->sc_gc, x, y, attr);
 }
 
 static void
@@ -1054,7 +1188,7 @@ r128fb_copycols(void *cookie, int row, int srccol, int dstcol, int ncols)
 	struct vcons_screen *scr = ri->ri_hw;
 	struct r128fb_softc *sc = scr->scr_cookie;
 	int32_t xs, xd, y, width, height;
-	
+
 	if ((sc->sc_locked == 0) && (sc->sc_mode == WSDISPLAYIO_MODE_EMUL)) {
 		xs = ri->ri_xorigin + ri->ri_font->fontwidth * srccol;
 		xd = ri->ri_xorigin + ri->ri_font->fontwidth * dstcol;
@@ -1072,7 +1206,7 @@ r128fb_erasecols(void *cookie, int row, int startcol, int ncols, long fillattr)
 	struct vcons_screen *scr = ri->ri_hw;
 	struct r128fb_softc *sc = scr->scr_cookie;
 	int32_t x, y, width, height, fg, bg, ul;
-	
+
 	if ((sc->sc_locked == 0) && (sc->sc_mode == WSDISPLAYIO_MODE_EMUL)) {
 		x = ri->ri_xorigin + ri->ri_font->fontwidth * startcol;
 		y = ri->ri_yorigin + ri->ri_font->fontheight * row;
@@ -1109,7 +1243,7 @@ r128fb_eraserows(void *cookie, int row, int nrows, long fillattr)
 	struct vcons_screen *scr = ri->ri_hw;
 	struct r128fb_softc *sc = scr->scr_cookie;
 	int32_t x, y, width, height, fg, bg, ul;
-	
+
 	if ((sc->sc_locked == 0) && (sc->sc_mode == WSDISPLAYIO_MODE_EMUL)) {
 		x = ri->ri_xorigin;
 		y = ri->ri_yorigin + ri->ri_font->fontheight * row;
@@ -1119,6 +1253,27 @@ r128fb_eraserows(void *cookie, int row, int nrows, long fillattr)
 
 		r128fb_rectfill(sc, x, y, width, height, ri->ri_devcmap[bg]);
 	}
+}
+
+
+static void
+r128fb_set_video(struct r128fb_softc *sc, int on)
+{
+	uint32_t reg;
+	uint32_t mask = R128_CRTC_HSYNC_DIS | R128_CRTC_VSYNC_DIS | R128_CRTC_DISPLAY_DIS;
+
+	if (sc->sc_video == on) return;
+	reg = bus_space_read_4(sc->sc_memt, sc->sc_regh, R128_CRTC_EXT_CNTL);
+	if (on == WSDISPLAYIO_VIDEO_OFF) {
+		sc->sc_video = on;
+		reg |= mask;
+	} else {
+		sc->sc_video = WSDISPLAYIO_VIDEO_ON;
+		reg &= ~mask;
+	}
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CRTC_EXT_CNTL, reg);
+	if (sc->sc_have_backlight)
+		r128fb_switch_backlight(sc, on);
 }
 
 static void
@@ -1164,7 +1319,6 @@ r128fb_switch_backlight(struct r128fb_softc *sc, int on)
 	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_LVDS_GEN_CNTL, reg);
 	DPRINTF("backlight state: %d reg %08x\n", on, reg);
 }
-	
 
 static void
 r128fb_brightness_up(device_t dev)
@@ -1180,4 +1334,138 @@ r128fb_brightness_down(device_t dev)
 	struct r128fb_softc *sc = device_private(dev);
 
 	r128fb_set_backlight(sc, sc->sc_bl_level - 8);
+}
+
+static uint32_t
+bitflip(uint32_t d)
+{
+	uint32_t res;
+
+	res = ((d & 0x01010101) << 7) |
+	      ((d & 0x02020202) << 5) |
+	      ((d & 0x04040404) << 3) |
+	      ((d & 0x08080808) << 1) |
+	      ((d & 0x10101010) >> 1) |
+	      ((d & 0x20202020) >> 3) |
+	      ((d & 0x40404040) >> 5) |
+	      ((d & 0x80808080) >> 7);
+	return res;
+}
+
+static int
+r128fb_set_cursor(struct r128fb_softc *sc, struct wsdisplay_cursor *wc)
+{
+	unsigned	flags;
+
+	uint8_t		r[2], g[2], b[2];
+	unsigned	index, count;
+	int		i, err;
+	uint32_t 	clr, image[128], mask[128];
+	int		redo_shape = 0;
+
+	flags = wc->which;
+
+	if (flags & WSDISPLAY_CURSOR_DOCMAP) {
+		index = wc->cmap.index;
+		count = wc->cmap.count;
+
+		if (index >= 2 || count > 2 - index)
+			return EINVAL;
+
+		err = copyin(wc->cmap.red, &r[index], count);
+		if (err)
+			return err;
+		err = copyin(wc->cmap.green, &g[index], count);
+		if (err)
+			return err;
+		err = copyin(wc->cmap.blue, &b[index], count);
+		if (err)
+			return err;
+
+		clr = r[0] << 16 | g[0] << 8 | b[0];
+		bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_CLR0, clr);
+		clr = r[1] << 16 | g[1] << 8 | b[1];
+		bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_CLR1, clr);
+	}
+
+	if (flags & WSDISPLAY_CURSOR_DOSHAPE) {
+		if ((wc->size.x > 64) ||
+		    (wc->size.y > 64))
+			return EINVAL;
+
+		if ((err = copyin(wc->image, image, 512)) != 0)
+			return err;
+
+		if ((err = copyin(wc->mask, mask, 512)) != 0)
+			return err;
+		redo_shape = 1;
+	}
+
+	if (redo_shape) {
+		/*
+		 * the cursor sprite is stored in video memory as a 64x64
+		 * bitmap with mask and image line-interleaved, and mask 
+		 * inverted
+		 */
+		uint32_t *csr = sc->sc_cursor;
+		for (i = 0; i < 128; i += 2) {
+			*csr = bitflip(~mask[i]);
+			csr++;
+			*csr = bitflip(~mask[i + 1]);
+			csr++;
+			*csr = bitflip(image[i]);
+			csr++;
+			*csr = bitflip(image[i + 1]);
+			csr++;
+		}
+	}
+
+	if (flags & WSDISPLAY_CURSOR_DOHOT) {
+		sc->sc_hot_x = wc->hot.x;
+		sc->sc_hot_y = wc->hot.y;
+		flags |= WSDISPLAY_CURSOR_DOPOS;
+	}
+
+	if (flags & WSDISPLAY_CURSOR_DOPOS) {
+		r128fb_set_curpos(sc, &wc->pos);
+	}
+	if (flags & WSDISPLAY_CURSOR_DOCUR) {
+		uint32_t reg;
+		reg = bus_space_read_4(sc->sc_memt, sc->sc_regh,
+		    R128_CRTC_GEN_CNTL);
+		reg = wc->enable == 0 ? 
+		    reg & ~R128_CRTC_CUR_EN : reg | R128_CRTC_CUR_EN;
+		bus_space_write_4(sc->sc_memt, sc->sc_regh,
+		    R128_CRTC_GEN_CNTL, reg);
+	}
+	return 0;
+}
+
+static int
+r128fb_set_curpos(struct r128fb_softc *sc, struct wsdisplay_curpos *p)
+{
+	uint32_t xoff = 0, yoff = 0, coff;
+	int x, y;
+
+	sc->sc_cursor_x = p->x;
+	x = p->x - sc->sc_hot_x;
+	sc->sc_cursor_y = p->y;
+	y = p->y - sc->sc_hot_y;
+	if (x < 0) {
+		xoff = -x;
+		x = 0;
+	}
+	if (y < 0) {
+		yoff = -y;
+		y = 0;
+		coff = sc->sc_cursor_offset + (16 * yoff);
+	} else
+		coff = sc->sc_cursor_offset;
+
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_HORZ_VERT_OFF,
+	    (yoff & 0xffff) | (xoff << 16) | R128_CUR_LOCK);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_HORZ_VERT_POSN,
+	    (y & 0xffff) | (x << 16) | R128_CUR_LOCK);
+	bus_space_write_4(sc->sc_memt, sc->sc_regh, R128_CUR_OFFSET, coff);
+	return 0;
 }

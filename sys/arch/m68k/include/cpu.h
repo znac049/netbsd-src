@@ -1,4 +1,4 @@
-/*	$NetBSD: cpu.h,v 1.30 2026/03/24 15:56:59 thorpej Exp $	*/
+/*	$NetBSD: cpu.h,v 1.39 2026/11/28 01:35:36 thorpej Exp $	*/
 
 /*
  * Copyright (c) 1988 University of Utah.
@@ -139,29 +139,83 @@ extern int cacr_dc_clr;
 #include <sys/cpu_data.h>
 
 struct cpu_info {
-	struct cpu_data ci_data;	/* MI per-cpu data */
-	cpuid_t	ci_cpuid;
-	int	ci_mtx_count;
-	int	ci_mtx_oldspl;
-	volatile int	ci_want_resched;
-	volatile int	ci_idepth;
-	struct lwp *ci_onproc;		/* current user LWP / kthread */
+	struct cpu_data ci_data;	/* [MI] general per-cpu data */
+	volatile int    ci_mtx_count;	/* [MI] neg count of spin mutexes */
+	volatile int    ci_mtx_oldspl;	/* [MI] for spin mutex splx */
+	struct lwp *    ci_onproc;	/* [MI] current user LWP / kthread */
+	struct lwp *	ci_curlwp;	/*      LWP that owns CPU *now* */
+	volatile int    ci_idepth;	/*      interrupt depth */
+	int		ci__rsvd0;
+
+	/*
+	 * The following must be in their own cache line, as they are
+	 * stored to regularly by remote CPUs.
+	 */
+	volatile int    ci_want_resched	/* [MI] preempt current process */
+			    __aligned(16);
+	volatile u_int	ci_ipis;	/*      IPIs pending */
+	int		ci__spare0;
+	int		ci__spare1;
+
+	/*
+	 * These are largely static, and will be frequently fetched
+	 * by other CPUs.  For that reason, they get their own cache
+	 * line, too.
+	 */
+	cpuid_t	        ci_cpuid	/* [MI] our CPU HW ID */
+			    __aligned(16);
+	struct cpu_info *ci_next;
+	struct cpu_info *ci_self;	/*      always points to real address */
+	int		ci_flags;
+	struct trapframe *ci_db_regs;	/*      registers for debuggers */
+
+	/*
+	 * The following are primarily private.
+	 */
+
+	/* VM / pmap-related data */
+	vaddr_t		ci_tmpva_vmmap	/*      general tmp VA */
+			    __aligned(16);
+	vaddr_t		ci_tmpva_src;	/*      for pmap_copy_page()... */
+	vaddr_t		ci_tmpva_dst;	/*      ...and pmap_zero_page() */
+
+	void *		ci_ipi_data;	/*      IPI data/stats */
+
+#if defined(GPROF) && defined(MULTIPROCESSOR)
+	struct gmonparam *ci_gmon;	/* [MI] per-cpu GPROF */
+#endif
 };
 #endif /* _KERNEL || _KMEMUSER */
 
 #ifdef _KERNEL
-extern struct cpu_info cpu_info_store;
+extern struct cpu_info cpu_info_primary;
+extern struct cpu_info *cpu_info_list;
+extern struct cpu_info cpuinfo;		/* per-CPU alias */
+extern struct cpu_info *cpu_info_tab[];
+extern volatile uint32_t cpus_running;
+extern volatile uint32_t cpus_paused;
+
+#define	CPU_INFO_ITERATOR		int __unused
+#define	CPU_INFO_FOREACH(cii, ci)	ci = cpu_info_list; \
+					ci != NULL; ci = ci->ci_next
+
+#define	CPU_IS_PRIMARY(ci)		((ci) == &cpu_info_primary)
+
+#define	CPU_F_RUNNING	__BIT(0)	/* CPU is running */
+#define	CPU_F_PAUSED	__BIT(1)	/* CPU is paused */
 
 struct	proc;
 void	cpu_proc_fork(struct proc *, struct proc *);
 
-#define	curcpu()	(&cpu_info_store)
+#define	curcpu()	(cpuinfo.ci_self)
+#define	cpu_number()	(cpuinfo.ci_cpuid)
+#define	curlwp		(cpuinfo.ci_curlwp)
 
-/*
- * definitions of cpu-dependent requirements
- * referenced in generic code
- */
-#define cpu_number()			0
+static inline bool
+cpu_intr_p(void)
+{
+	return curcpu()->ci_idepth != 0;
+}
 
 #define LWP_PC(l)	(((struct trapframe *)((l)->l_md.md_regs))->tf_pc)
 
@@ -182,68 +236,46 @@ struct clockframe {
 #define	CLKF_USERMODE(framep)	(((framep)->cf_sr & PSL_S) == 0)
 #define	CLKF_PC(framep)		((framep)->cf_pc)
 
-#if 0
-/*
- * We can determine if we were previously in an interrupt context
- * if we were running on the interrupt stack (as opposed to the
- * "master" stack).
- *
- * XXX Actually, we can't, because we don't use the master stack
- * XXX right now.
- *
- * (Actually, it's unlikely that we'll ever use the master stack in NetBSD.
- * It would complicate the spl*() functions considerably and it just doesn't
- * seem like a good trade-off for what seems like extremely marginal gains.
- * So, just blissfully run the kernel on the interrupt stack all the time,
- * and it's been that way for >30 years and no one has really complained
- * about it.)
- */
-#define	CLKF_INTR(framep)	(((framep)->cf_sr & PSL_M) == 0)
-#else
 /*
  * The clock interrupt handler can determine if it's a nested
- * interrupt by checking for intr_depth > 1.
+ * interrupt by checking for curcpu()->ci_idepth > 1.
  * (Remember, the clock interrupt handler itself will cause the
  * depth counter to be incremented).
  */
-extern volatile unsigned int intr_depth;
-#define	CLKF_INTR(framep)	(intr_depth > 1)
-#endif
+#define	CLKF_INTR(framep)	(curcpu()->ci_idepth > 1)
 
 #ifndef __HAVE_M68K_HW_AST
 #define	cpu_set_hw_ast(l)	__nothing
 #endif
 
-extern volatile int astpending;
 #define	cpu_set_ast(l)							\
 	do {								\
-		__USE(l); astpending = 1; cpu_set_hw_ast(l);		\
+		(l)->l_md.md_astpending = 1; cpu_set_hw_ast(l);		\
 	} while (/*CONSTCOND*/0)
 
-/*
- * Preempt the current process if in interrupt from user mode,
- * or after the current trap/syscall if in system mode.
- */
-#define	cpu_need_resched(ci, l, flags)					\
-	do {								\
-		__USE(ci); __USE(flags); cpu_set_ast(l);		\
-	} while (/*CONSTCOND*/0)
+void	cpu_need_resched(struct cpu_info *, struct lwp *, int);
+void	cpu_signotify(struct lwp *);
+void	cpu_need_proftick(struct lwp *);
 
-/*
- * Give a profiling tick to the current process when the user profiling
- * buffer pages are invalid.  On m68k, request an ast to send us through
- * trap, marking the proc as needing a profiling tick.
- */
-#define	cpu_need_proftick(l)						\
-	do {								\
-		(l)->l_pflag |= LP_OWEUPC; cpu_set_ast(l);		\
-	} while (/*CONSTCOND*/0)
+/* IPIs are ordered highest-priority to lowest. */
+#define	_IPI_HALT		0
+#define	_IPI_PMAP_USER		1
+#define	_IPI_PMAP_INTR		2
+#define	_IPI_PMAP		3
+#define	_IPI_AST		4
+#define	_IPI_PAUSE		5
+#define	_IPI_XCALL		5
+#define	_IPI_GENERIC		6
+#define	_NIPIS			(_IPI_GENERIC + 1)
 
-/*
- * Notify the current process (p) that it has a signal pending,
- * process as soon as possible.
- */
-#define	cpu_signotify(l)	cpu_set_ast(l)
+void	cpu_ipi_init(struct cpu_info *);
+void	cpu_ipi_process(struct trapframe *);
+void	cpu_send_ipi(unsigned int, int);
+void	cpu_multicast_ipi(uint32_t, int);
+void	cpu_multicast_ipi(uint32_t, int);
+void	cpu_broadcast_ipi(int);
+
+void	cpu_boot_secondary_processors(void);
 
 #endif /* _KERNEL */
 

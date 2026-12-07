@@ -1,4 +1,4 @@
-# $NetBSD: ad.arm,v 1.93 2026/02/02 13:25:43 skrll Exp $
+# $NetBSD: ad.arm,v 1.95 2026/12/02 17:40:23 martin Exp $
 #
 ./libexec/ld.elf_so-oabi			base-obsolete		obsolete
 ./sbin/ldconfig					base-sysutil-root	pic,endian=1234

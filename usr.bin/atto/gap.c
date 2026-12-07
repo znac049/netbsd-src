@@ -23,16 +23,16 @@ int growgap(buffer_t *bp, point_t n)
 
 	if (buflen == 0) {
 		if (newlen < 0 || MAX_SIZE_T < (size_t) newlen)
-			fatal("%s: Failed to allocate required memory.\n");
-		new = (char_t*) malloc((size_t) newlen);
+			fatal("Failed to allocate required memory.");
+		new = malloc((size_t) newlen);
 		if (new == NULL)			
-			fatal("%s: Failed to allocate required memory.\n");	/* Cannot edit a file without a buffer. */
+			fatal("Failed to allocate required memory.");	/* Cannot edit a file without a buffer. */
 	} else {
 		if (newlen < 0 || MAX_SIZE_T < (size_t) newlen) {
 			msg("Failed to allocate required memory");
 			return (FALSE);
 		}
-		new = (char_t*) realloc(bp->b_buf, (size_t) newlen);
+		new = realloc(bp->b_buf, (size_t) newlen);
 		if (new == NULL) {
 			msg("Failed to allocate required memory");    /* Report non-fatal error. */
 			return (FALSE);
@@ -73,8 +73,7 @@ point_t movegap(buffer_t *bp, point_t offset)
 /* Given a buffer offset, convert it to a pointer into the buffer */
 char_t * ptr(buffer_t *bp, point_t offset)
 {
-	if (offset < 0)
-		return (bp->b_buf);
+	assert(offset >= 0);
 	return (bp->b_buf+offset + (bp->b_buf + offset < bp->b_gap ? 0 : bp->b_egap-bp->b_gap));
 }
 
@@ -100,30 +99,73 @@ int posix_file(char *fn)
 int save(char *fn)
 {
 	FILE *fp;
+	int fd;
 	point_t length;
-		
+	mode_t mode;
+	struct stat sb;
+	char tmpname[PATH_MAX + 16];
+	const char *slash;
+	int dirlen;
+
 	if (!posix_file(fn)) {
 		msg("Not a portable POSIX file name.");
 		return (FALSE);
 	}
-	fp = fopen(fn, "w");
-	if (fp == NULL) {
-		msg("Failed to open file \"%s\".", fn);
-		return (FALSE);
+
+	/* keep the mode of the existing file, if cannot obtain it,
+	   honour the umask */
+	if (stat(fn, &sb) == -1) {
+		mode = umask(0);
+		(void) umask(mode);
+		mode = 0666 & ~mode;
+	} else {
+		mode = sb.st_mode & 07777;
 	}
-	(void) movegap(curbp, (point_t) 0);
-	length = (point_t) (curbp->b_ebuf - curbp->b_egap);
-	if (fwrite(curbp->b_egap, sizeof (char), (size_t) length, fp) != (size_t)length) {
+
+	/* temp file in the same directory so rename() is atomic */
+	slash = strrchr(fn, '/');
+	dirlen = slash == NULL ? 0 : (int)(slash - fn) + 1;
+	if (snprintf(tmpname, sizeof(tmpname), "%.*s.%s.XXXXXX", dirlen, fn,
+	    fn + dirlen) >= (int)sizeof(tmpname)) {
+		msg("File name too long \"%s\".", fn);
+		return FALSE;
+	}
+	if ((fd = mkstemp(tmpname)) < 0) {
+		msg("Failed to open file \"%s\".", fn);
+		return FALSE;
+	}
+	if ((fp = fdopen(fd, "w")) == NULL) {
+		msg("Failed to open file \"%s\".", fn);
+		close(fd);
+		goto bad1;
+	}
+
+	(void) movegap(curbp, (point_t)0);
+	length = (point_t)(curbp->b_ebuf - curbp->b_egap);
+	if (fwrite(curbp->b_egap, sizeof(char), (size_t)length, fp) != (size_t)length) {
 		msg("Failed to write file \"%s\".", fn);
-		return (FALSE);
+		goto bad;
+	}
+	if (fchmod(fd, mode) == -1) {
+		msg("Failed to restore permissions on file \"%s\".", fn);
+		goto bad1;
 	}
 	if (fclose(fp) != 0) {
 		msg("Failed to close file \"%s\".", fn);
-		return (FALSE);
+		goto bad;
+	}
+	if (rename(tmpname, fn) == -1) {
+		msg("Failed to rename file \"%s\".", fn);
+		goto bad1;
 	}
 	curbp->b_flags &= ~B_MODIFIED;
 	msg("File \"%s\" %ld bytes saved.", fn, pos(curbp, curbp->b_ebuf));
-	return (TRUE);
+	return TRUE;
+bad:
+	fclose(fp);
+bad1:
+	unlink(tmpname);
+	return FALSE;
 }
 
 int load_file(char *fn)
@@ -164,7 +206,7 @@ int insert_file(char *fn, int modflag)
 		return (FALSE);
 	}
 	curbp->b_flags &= (modflag ? B_MODIFIED : ~B_MODIFIED);
-	msg("File \"%s\" %ld bytes read.", fn, len);
+	msg("File \"%s\" %zu bytes read.", fn, len);
 	return (TRUE);
 }
 

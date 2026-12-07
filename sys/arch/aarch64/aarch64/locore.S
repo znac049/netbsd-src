@@ -1,4 +1,4 @@
-/*	$NetBSD: locore.S,v 1.109 2026/09/09 07:24:52 skrll Exp $	*/
+/*	$NetBSD: locore.S,v 1.112 2026/12/01 18:23:30 skrll Exp $	*/
 
 /*
  * Copyright (c) 2017 Ryo Shimizu
@@ -37,7 +37,7 @@
 #include <aarch64/asm.h>
 #include "assym.h"
 
-RCSID("$NetBSD: locore.S,v 1.109 2026/09/09 07:24:52 skrll Exp $")
+RCSID("$NetBSD: locore.S,v 1.112 2026/12/01 18:23:30 skrll Exp $")
 
 #ifdef AARCH64_DEVICE_MEM_NONPOSTED
 #define	MAIR_DEVICE_MEM		MAIR_DEVICE_nGnRnE
@@ -191,6 +191,7 @@ aarch64_fatal:
  */
 vstart:
 	DPRINTREG("PC               = ", x20)
+	DPRINTREG("SP               = ", sp)
 
 	/* set exception vector */
 	adrl	x0, _C_LABEL(el1_vectors)
@@ -442,6 +443,13 @@ ENTRY_NP(cpu_mpstart)
 	CPU_DPRINTSREG("SCTLR_EL1        = ", sctlr_el1)
 	CPU_DPRINTSREG("MIDR_EL1         = ", midr_el1)
 	CPU_DPRINTSREG("MPIDR_EL1        = ", mpidr_el1)
+	CPU_DPRINTSREG("ID_AA64MPFR0_EL1 = ", id_aa64pfr0_el1)
+	CPU_DPRINTSREG("ID_AA64MPFR1_EL1 = ", id_aa64pfr1_el1)
+	CPU_DPRINTSREG("ID_AA64ISAR0_EL1 = ", id_aa64isar0_el1)
+	CPU_DPRINTSREG("ID_AA64ISAR1_EL1 = ", id_aa64isar1_el1)
+	CPU_DPRINTSREG("ID_AA64MMFR0_EL1 = ", id_aa64mmfr0_el1)
+	CPU_DPRINTSREG("ID_AA64MMFR1_EL1 = ", id_aa64mmfr1_el1)
+
 
 #ifdef LOCORE_EL2
 	CPU_DPRINT("Drop to EL1...\n")
@@ -873,7 +881,7 @@ init_mmutable:
 	adrl	x8, _C_LABEL(fdt_addr_r)
 	ldr	x8, [x8]
 
-	mov	x0, x8				/* va */
+	mov	x0, x8				/* va = fdt_addr_r (physical) */
 	mov	x1, x8				/* pa */
 	mov	x2, #L2_SIZE			/* size */
 	mov	x3, #L2_SIZE			/* blocksize */
