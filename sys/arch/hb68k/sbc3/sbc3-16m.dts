@@ -44,8 +44,8 @@
 
 	memory@0 {
 		device_type = "memory";
-		reg = <0x0 0x800000>,   			/* 8 MB */
-			  <0x10000000 0x0800000>;		/* Additional 8MB (in my dreams) */
+		reg = <0x0 0x800000>,   			/* Bank 0: up to 8MB */
+			  <0x10000000 0x0800000>;		/* Bank 1: up to 8MB */
 	};
 
 	intc: interrupt-controller {
@@ -75,14 +75,15 @@
 
 		ata@ae0000 {
 			compatible = "ata-generic";
-			reg = <0x00ae0000 0x10>;
+			reg = <0x00ae0000 0x10>;		/* command block, /CS0 */
+				  /* <0x00ae001c 0x2>;	*/		/* alt status / device control, /CS1 */
 			reg-shift = <1>;
 			ata-generic,use16bit;
 			/*
 			 * Interrupts have to be disabled for the moment. I'm
 			 * working on a board mod to fix this
 			 */
-			#interrupts = <4 0>;
+			/* interrupts = <4 0>; */
 		};
 
 		timer@af0001 {
